@@ -1,0 +1,78 @@
+name: Kalender mit Schlummern-Fix bauen
+
+on:
+  push:
+    branches: [schlummern-fix]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - name: Kalender holen
+        uses: actions/checkout@v6
+        with:
+          path: calendar
+
+      - name: commons-Version bestimmen
+        id: commons
+        working-directory: calendar
+        run: |
+          TAG=$(sed -n 's/^commons = "\([0-9][0-9.]*\)"$/\1/p' gradle/libs.versions.toml)
+          test -n "$TAG"
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+          echo "fix=$TAG-schlummern" >> "$GITHUB_OUTPUT"
+
+      - name: commons holen
+        uses: actions/checkout@v6
+        with:
+          repository: FossifyOrg/commons
+          ref: ${{ steps.commons.outputs.tag }}
+          path: commons
+
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: 17
+
+      - name: Einzeilige Änderung in commons
+        working-directory: commons
+        run: |
+          FILE=commons/src/main/res/values/styles.xml
+          sed -i 's|<style name="Theme.Transparent" parent="Theme.Material3.Dark.NoActionBar">|<style name="Theme.Transparent" parent="Theme.Material3.DayNight.NoActionBar">|' "$FILE"
+          grep -q '<style name="Theme.Transparent" parent="Theme.Material3.DayNight.NoActionBar">' "$FILE"
+          git diff
+
+      - name: commons lokal ablegen
+        working-directory: commons
+        env:
+          FIX_VERSION: ${{ steps.commons.outputs.fix }}
+        run: ./gradlew :commons:publishToMavenLocal -PVERSION="$FIX_VERSION"
+
+      - name: Kalender auf das geänderte commons umstellen
+        working-directory: calendar
+        env:
+          FIX_VERSION: ${{ steps.commons.outputs.fix }}
+        run: |
+          sed -i "s|^commons = .*|commons = \"$FIX_VERSION\"|" gradle/libs.versions.toml
+          grep -q "^commons = \"$FIX_VERSION\"" gradle/libs.versions.toml
+          # mavenLocal() zuerst abfragen, damit nicht erst online gesucht wird
+          sed -i '/^ *mavenLocal()$/d' settings.gradle.kts
+          sed -i '/repositoriesMode.set/{n;s|repositories {|repositories {\n        mavenLocal()|}' settings.gradle.kts
+          test "$(grep -c 'mavenLocal()' settings.gradle.kts)" = 1
+          git diff
+
+      - name: APK bauen
+        working-directory: calendar
+        run: ./gradlew :app:assembleFossDebug
+
+      - name: APK bereitstellen
+        uses: actions/upload-artifact@v6
+        with:
+          name: kalender-schlummern-fix
+          path: calendar/app/build/outputs/apk/foss/debug/*.apk
+          if-no-files-found: error
